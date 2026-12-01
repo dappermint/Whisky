@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>buildOptimization</key>
+	<string>-O3</string>
 	<key>dxmtVersion</key>
 	<string>0.80</string>
 	<key>dxvkVersion</key>
@@ -9,15 +11,15 @@
 	<key>gptkCapable</key>
 	<true/>
 	<key>sha256</key>
-	<string>e8b23bafa4e41be6c8ad468581bc92b86758bfd13c6fb4091585a33a4ec257d7</string>
+	<string>9842da3ec082536a8b872dced01575eeb67fab42a2834bf9b00db82bdeba1717</string>
 	<key>version</key>
 	<dict>
 		<key>major</key>
 		<integer>4</integer>
 		<key>minor</key>
-		<integer>8</integer>
+		<integer>9</integer>
 		<key>patch</key>
-		<integer>1</integer>
+		<integer>0</integer>
 	</dict>
 </dict>
 </plist>
