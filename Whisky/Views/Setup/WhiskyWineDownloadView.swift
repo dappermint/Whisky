@@ -17,7 +17,6 @@
 //
 
 import AppKit
-import SemanticVersion
 import SwiftUI
 import WhiskyKit
 
@@ -36,9 +35,6 @@ struct WhiskyWineDownloadView: View {
     /// telemetry reason together so the two can never drift apart.
     /// Internal so the failure helper in WhiskyWineDownloadFormatting.swift can set it.
     @State var downloadFailure: DownloadFailure?
-    /// Expected SHA-256 of the runtime archive, from the version plist. `nil`
-    /// when no hash is advertised, in which case verification is skipped.
-    @State private var expectedSHA256: String?
     /// Guards the once-per-setup-attempt `runtime_install_started` capture against
     /// repeated `onAppear` calls from NavigationStack (mirrors the install view).
     @State private var hasStartedDownload: Bool = false
@@ -213,43 +209,20 @@ extension WhiskyWineDownloadView {
 
     @MainActor
     private func fetchVersionAndDownload() async {
-        guard let versionURL = URL(string: DistributionConfig.versionPlistURL) else {
-            setDownloadFailure(String(localized: "setup.whiskywine.error.invalidVersionURL"))
-            return
-        }
-
-        diagnostics.versionPlistURL = versionURL.absoluteString
-        diagnostics.record("Fetching version plist")
+        diagnostics.versionLookupURL = DistributionConfig.runtimeReleaseURL
+        diagnostics.record("Looking up the latest Wine release")
         do {
-            let (data, response) = try await URLSession(configuration: .ephemeral).data(from: versionURL)
-
-            // Check HTTP status code before attempting to decode
-            if let httpResponse = response as? HTTPURLResponse,
-               !(200 ... 299).contains(httpResponse.statusCode) {
-                diagnostics.versionHTTPStatus = httpResponse.statusCode
-                diagnostics.record("Version plist HTTP \(httpResponse.statusCode)")
-                setDownloadFailure(formatHTTPError(statusCode: httpResponse.statusCode))
+            let release = try await DistributionConfig.latestRuntime()
+            diagnostics.record("Resolved version \(release.version)")
+            diagnostics.downloadURL = release.archiveURL.absoluteString
+            if await reuseExistingArchiveIfValid(expectedSHA256: release.sha256) {
                 return
             }
-
-            let versionInfo = try PropertyListDecoder().decode(WhiskyWineVersion.self, from: data)
-            expectedSHA256 = versionInfo.sha256
-
-            let version = versionInfo.version
-            let versionString = "\(version.major).\(version.minor).\(version.patch)"
-            let downloadURLString = DistributionConfig.librariesURL(version: versionString)
-            diagnostics.record("Resolved version \(versionString)")
-
-            guard let downloadURL = URL(string: downloadURLString) else {
-                setDownloadFailure(String(localized: "setup.whiskywine.error.invalidDownloadURL"))
-                return
-            }
-
-            diagnostics.downloadURL = downloadURL.absoluteString
-            if await reuseExistingArchiveIfValid() {
-                return
-            }
-            startDownload(from: downloadURL)
+            startDownload(from: release.archiveURL, expectedSHA256: release.sha256)
+        } catch DistributionConfig.ReleaseError.httpStatus(let statusCode) {
+            diagnostics.versionHTTPStatus = statusCode
+            diagnostics.record("Release lookup HTTP \(statusCode)")
+            setDownloadFailure(formatHTTPError(statusCode: statusCode))
         } catch {
             let errorMessage = error.localizedDescription
             diagnostics.record("Version fetch failed: \(errorMessage)")
@@ -265,14 +238,12 @@ extension WhiskyWineDownloadView {
     /// straight to install; if not, discard it so the download starts clean.
     /// - Returns: `true` when the setup flow already moved on to install.
     @MainActor
-    private func reuseExistingArchiveIfValid() async -> Bool {
+    private func reuseExistingArchiveIfValid(expectedSHA256: String) async -> Bool {
         let destination = Self.archiveDestination
-        guard let expected = expectedSHA256,
-              FileManager.default.fileExists(atPath: destination.path(percentEncoded: false))
-        else { return false }
+        guard FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) else { return false }
         diagnostics.record("Found previously downloaded archive; verifying")
         let result = await Task.detached {
-            WhiskyWineInstaller.integrityResult(forFileAt: destination, expectedSHA256: expected)
+            WhiskyWineInstaller.integrityResult(forFileAt: destination, expectedSHA256: expectedSHA256)
         }.value
         guard result == .match else {
             diagnostics.record("Previous archive failed verification; discarding")
@@ -286,7 +257,7 @@ extension WhiskyWineDownloadView {
     }
 
     @MainActor
-    private func startDownload(from url: URL) {
+    private func startDownload(from url: URL, expectedSHA256: String) {
         diagnostics.downloadStartedAt = Date()
         diagnostics.record("Starting download")
         startTime = Date()
@@ -306,7 +277,7 @@ extension WhiskyWineDownloadView {
                 )
                 diagnostics.downloadFinishedAt = Date()
                 diagnostics.record("Download completed")
-                await verifyThenProceed(fileURL: destination)
+                await verifyThenProceed(fileURL: destination, expectedSHA256: expectedSHA256)
             } catch is CancellationError {
                 // Cancelled by retry or quit; partial data stays for resume.
             } catch let urlError as URLError where urlError.code == .cancelled {
@@ -333,43 +304,37 @@ extension WhiskyWineDownloadView {
         ))
     }
 
-    /// Verifies the downloaded archive against the advertised SHA-256, then
-    /// continues to the install stage. Fails closed on a mismatch (deletes the
-    /// archive, surfaces an error) rather than installing unverified bytes. When
-    /// no hash is advertised, verification is skipped so older runtime metadata
-    /// still installs.
+    /// Verifies the downloaded archive before continuing to the install stage.
     @MainActor
-    private func verifyThenProceed(fileURL: URL) async {
-        if let expected = expectedSHA256 {
-            diagnostics.record("Verifying runtime archive (SHA-256)")
-            // Hashed off the main actor — the archive is hundreds of megabytes.
-            let result = await Task.detached {
-                WhiskyWineInstaller.integrityResult(forFileAt: fileURL, expectedSHA256: expected)
-            }.value
-            let failure: String? = switch result {
-            case .match: nil
-            case let .mismatch(actual): "expected \(expected), got \(actual)"
-            case .unreadable: "expected \(expected), archive unreadable"
-            }
-            if let failure {
-                diagnostics.record("Integrity check FAILED — \(failure)")
-                // Discard the archive plus any resume artifacts so the next
-                // attempt restarts from a clean slate, never from bad bytes.
-                ResumableDownloader.discardArtifacts(at: fileURL)
-                setDownloadFailure(
-                    String(
-                        localized: "setup.whiskywine.error.checksumMismatch",
-                        defaultValue: """
-                        The downloaded Wine runtime failed its integrity check and was not installed. \
-                        This usually means the download was corrupted. Please try again.
-                        """
-                    ),
-                    reason: .verifyFailed
-                )
-                return
-            }
-            diagnostics.record("Integrity check passed")
+    private func verifyThenProceed(fileURL: URL, expectedSHA256: String) async {
+        diagnostics.record("Verifying runtime archive (SHA-256)")
+        // Hashed off the main actor — the archive is hundreds of megabytes.
+        let result = await Task.detached {
+            WhiskyWineInstaller.integrityResult(forFileAt: fileURL, expectedSHA256: expectedSHA256)
+        }.value
+        let failure: String? = switch result {
+        case .match: nil
+        case let .mismatch(actual): "expected \(expectedSHA256), got \(actual)"
+        case .unreadable: "expected \(expectedSHA256), archive unreadable"
         }
+        if let failure {
+            diagnostics.record("Integrity check failed: \(failure)")
+            // Discard the archive plus any resume artifacts so the next
+            // attempt restarts from a clean slate, never from bad bytes.
+            ResumableDownloader.discardArtifacts(at: fileURL)
+            setDownloadFailure(
+                String(
+                    localized: "setup.whiskywine.error.checksumMismatch",
+                    defaultValue: """
+                    The downloaded Wine runtime failed its integrity check and was not installed. \
+                    This usually means the download was corrupted. Please try again.
+                    """
+                ),
+                reason: .verifyFailed
+            )
+            return
+        }
+        diagnostics.record("Integrity check passed")
 
         tarLocation = fileURL
         proceed()

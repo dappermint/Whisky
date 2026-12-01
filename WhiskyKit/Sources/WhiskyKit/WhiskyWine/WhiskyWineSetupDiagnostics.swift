@@ -48,8 +48,8 @@ public struct WhiskyWineSetupDiagnostics: Codable, Sendable {
         }
     }
 
-    /// Public version plist URL (safe to share)
-    public var versionPlistURL: String?
+    /// Public Wine release lookup URL (safe to share)
+    public var versionLookupURL: String?
     /// Public download URL (safe to share)
     public var downloadURL: String?
     public var versionHTTPStatus: Int?
@@ -82,7 +82,7 @@ public struct WhiskyWineSetupDiagnostics: Codable, Sendable {
     /// Install timestamps and attempts are intentionally preserved so that
     /// retrying a download does not lose install history.
     public mutating func resetDownloadState(reason: String? = nil) {
-        versionPlistURL = nil
+        versionLookupURL = nil
         downloadURL = nil
         versionHTTPStatus = nil
         downloadHTTPStatus = nil
@@ -168,8 +168,8 @@ public struct WhiskyWineSetupDiagnostics: Codable, Sendable {
 
     private func appendNetworkLines(into lines: inout [String]) {
         lines.append("[NETWORK]")
-        appendIfPresent("Version plist", value: sanitizedURLString(versionPlistURL), into: &lines)
-        appendIfPresent("Version plist HTTP", value: versionHTTPStatus, into: &lines)
+        appendIfPresent("Release lookup", value: sanitizedURLString(versionLookupURL), into: &lines)
+        appendIfPresent("Release lookup HTTP", value: versionHTTPStatus, into: &lines)
         appendIfPresent("Download URL", value: sanitizedURLString(downloadURL), into: &lines)
         appendIfPresent("Download HTTP", value: downloadHTTPStatus, into: &lines)
         lines.append("")

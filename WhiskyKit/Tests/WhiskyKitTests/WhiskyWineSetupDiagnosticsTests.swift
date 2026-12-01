@@ -134,7 +134,7 @@ final class WhiskyWineSetupDiagnosticsTests: XCTestCase {
     func testResetClearsSessionAndEvents() {
         var diagnostics = WhiskyWineSetupDiagnostics()
         diagnostics.record("event")
-        diagnostics.versionPlistURL = "https://example.com/version.plist"
+        diagnostics.versionLookupURL = "https://example.com/releases/latest"
         diagnostics.downloadURL = "https://example.com/whiskywine.tar.gz"
         diagnostics.downloadStartedAt = Date()
         diagnostics.installStartedAt = Date()
@@ -144,7 +144,7 @@ final class WhiskyWineSetupDiagnosticsTests: XCTestCase {
 
         XCTAssertNotEqual(diagnostics.sessionID, previousSession)
         XCTAssertTrue(diagnostics.events.isEmpty)
-        XCTAssertNil(diagnostics.versionPlistURL)
+        XCTAssertNil(diagnostics.versionLookupURL)
         XCTAssertNil(diagnostics.downloadURL)
         XCTAssertNil(diagnostics.downloadStartedAt)
         XCTAssertNil(diagnostics.installStartedAt)
@@ -187,7 +187,7 @@ final class WhiskyWineSetupDiagnosticsTests: XCTestCase {
 
     func testReportSanitizesURLQueries() {
         var diagnostics = WhiskyWineSetupDiagnostics()
-        diagnostics.versionPlistURL = "https://example.com/version.plist?token=secret#fragment"
+        diagnostics.versionLookupURL = "https://example.com/releases/latest?token=secret#fragment"
         diagnostics.downloadURL = "https://example.com/whiskywine.tar.gz?sig=abc123"
 
         let report = diagnostics.reportString(stage: "download")
@@ -195,7 +195,7 @@ final class WhiskyWineSetupDiagnosticsTests: XCTestCase {
         XCTAssertFalse(report.contains("token=secret"))
         XCTAssertFalse(report.contains("sig=abc123"))
         XCTAssertFalse(report.contains("#fragment"))
-        XCTAssertTrue(report.contains("https://example.com/version.plist"))
+        XCTAssertTrue(report.contains("https://example.com/releases/latest"))
         XCTAssertTrue(report.contains("https://example.com/whiskywine.tar.gz"))
     }
 }

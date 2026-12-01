@@ -16,363 +16,113 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import SemanticVersion
-@testable import WhiskyKit
 import XCTest
+@testable import WhiskyKit
 
 final class DistributionConfigTests: XCTestCase {
-    // MARK: - Base URL Tests
+    private let digest = "9842da3ec082536a8b872dced01575eeb67fab42a2834bf9b00db82bdeba1717"
 
-    func testBaseURL() {
-        XCTAssertEqual(DistributionConfig.baseURL, "https://dappermint.github.io/Whisky")
+    override func tearDown() {
+        HTTPStubProtocol.reset()
+        super.tearDown()
     }
 
-    func testBaseURLIsHTTPS() {
-        XCTAssertTrue(DistributionConfig.baseURL.hasPrefix("https://"))
-    }
+    func testResolvesPublishedRuntimeAndPinsArchiveToItsTag() async throws {
+        let session = stubRelease()
+        defer { session.invalidateAndCancel() }
 
-    // MARK: - Version Plist URL Tests
+        let release = try await DistributionConfig.latestRuntime(session: session)
 
-    func testVersionPlistURL() {
-        let expectedURL = "https://dappermint.github.io/Whisky/WhiskyWineVersion.plist"
-        XCTAssertEqual(DistributionConfig.versionPlistURL, expectedURL)
-    }
-
-    func testVersionPlistURLIsValid() {
-        let urlString = DistributionConfig.versionPlistURL
-        XCTAssertNotNil(URL(string: urlString), "Version plist URL should be a valid URL")
-    }
-
-    // MARK: - Releases Base URL Tests
-
-    func testReleasesBaseURL() {
-        let expectedURL = "https://github.com/dappermint/Whisky/releases/download"
-        XCTAssertEqual(DistributionConfig.releasesBaseURL, expectedURL)
-    }
-
-    func testReleasesBaseURLIsHTTPS() {
-        XCTAssertTrue(DistributionConfig.releasesBaseURL.hasPrefix("https://"))
-    }
-
-    // MARK: - Libraries URL Construction Tests
-
-    func testLibrariesURLWithStandardVersion() {
-        let version = "2.5.0"
-        let url = DistributionConfig.librariesURL(version: version)
-        let expectedURL = "https://github.com/dappermint/Whisky/releases/download/v2.5.0/Libraries.tar.gz"
-
-        XCTAssertEqual(url, expectedURL)
-    }
-
-    func testLibrariesURLWithSingleDigitVersion() {
-        let version = "1.0.0"
-        let url = DistributionConfig.librariesURL(version: version)
-        let expectedURL = "https://github.com/dappermint/Whisky/releases/download/v1.0.0/Libraries.tar.gz"
-
-        XCTAssertEqual(url, expectedURL)
-    }
-
-    func testLibrariesURLWithMultiDigitVersion() {
-        let version = "10.20.30"
-        let url = DistributionConfig.librariesURL(version: version)
-        let expectedURL = "https://github.com/dappermint/Whisky/releases/download/v10.20.30/Libraries.tar.gz"
-
-        XCTAssertEqual(url, expectedURL)
-    }
-
-    func testLibrariesURLFormat() {
-        let version = "2.5.0"
-        let url = DistributionConfig.librariesURL(version: version)
-
-        XCTAssertTrue(url.contains("/v2.5.0/"), "URL should include version tag")
-        XCTAssertTrue(url.hasSuffix("Libraries.tar.gz"), "URL should end with Libraries.tar.gz")
-    }
-
-    func testLibrariesURLIsValid() {
-        let version = "2.5.0"
-        let urlString = DistributionConfig.librariesURL(version: version)
-
-        XCTAssertNotNil(URL(string: urlString), "Libraries URL should be a valid URL")
-    }
-
-    func testLibrariesURLFormatRegex() {
-        let version = "2.5.0"
-        let url = DistributionConfig.librariesURL(version: version)
-
-        // Verify the URL follows the expected pattern
-        let pattern = "^https://github\\.com/dappermint/Whisky/releases/download/"
-            + "v\\d+\\.\\d+\\.\\d+/Libraries\\.tar\\.gz$"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
-            XCTFail("Invalid regex pattern: \(pattern)")
-            return
-        }
-        let range = NSRange(location: 0, length: url.utf16.count)
-
-        XCTAssertNotNil(
-            regex.firstMatch(in: url, options: [], range: range),
-            "URL should match expected format pattern"
-        )
-    }
-
-    // MARK: - Version String Construction Tests
-
-    func testVersionStringFromSemanticVersion() {
-        let version = SemanticVersion(2, 5, 0)
-        let versionString = "\(version.major).\(version.minor).\(version.patch)"
-
-        XCTAssertEqual(versionString, "2.5.0")
-    }
-
-    func testVersionStringWithDifferentValues() {
-        let version = SemanticVersion(10, 20, 30)
-        let versionString = "\(version.major).\(version.minor).\(version.patch)"
-
-        XCTAssertEqual(versionString, "10.20.30")
-    }
-
-    func testVersionStringConstructsValidURL() {
-        let version = SemanticVersion(2, 5, 0)
-        let versionString = "\(version.major).\(version.minor).\(version.patch)"
-        let urlString = DistributionConfig.librariesURL(version: versionString)
-
-        XCTAssertNotNil(
-            URL(string: urlString),
-            "Version string should construct a valid URL"
-        )
-    }
-
-    // MARK: - Integration Tests
-
-    func testWhiskyWineInstallerUsesDistributionConfig() {
-        // Verify that WhiskyWineInstaller uses DistributionConfig for version checks
-        // This is an indirect test - we verify the URL format matches what DistributionConfig provides
-        let expectedURL = DistributionConfig.versionPlistURL
-        let expectedURLObject = URL(string: expectedURL)
-
-        XCTAssertNotNil(
-            expectedURLObject,
-            "DistributionConfig should provide a valid URL for WhiskyWineInstaller"
+        XCTAssertEqual(release.version.description, "4.9.0")
+        XCTAssertEqual(release.sha256, digest)
+        XCTAssertEqual(
+            release.archiveURL.absoluteString,
+            "https://github.com/dappermint/winecx-gptk/releases/download/runtime-v4.9.0/Libraries.tar.gz"
         )
         XCTAssertEqual(
-            expectedURL,
-            "https://dappermint.github.io/Whisky/WhiskyWineVersion.plist",
-            "WhiskyWineInstaller should use GitHub Pages URL"
+            HTTPStubProtocol.requests.map { $0.url?.absoluteString },
+            ["https://api.github.com/repos/dappermint/winecx-gptk/releases/latest"]
         )
     }
 
-    func testLibrariesURLMatchesReleaseTagFormat() {
-        // Verify that the constructed URL matches the expected GitHub Release tag format
-        // Tag format: v{VERSION}
-        // URL format: v{VERSION}/Libraries.tar.gz
+    func testRejectsInvalidRuntimeTags() async {
+        for tag in ["app-v4.9.0", "runtime-v4.9", "runtime-v4.9.0-beta.1"] {
+            let session = stubRelease(tag: tag)
+            defer { session.invalidateAndCancel() }
 
-        let version = "2.5.0"
-        let url = DistributionConfig.librariesURL(version: version)
-
-        // Extract the tag portion from the URL
-        let components = url.components(separatedBy: "/releases/download/")
-        XCTAssertEqual(components.count, 2, "URL should contain releases/download path")
-
-        let tagAndFile = components[1]
-        XCTAssertTrue(
-            tagAndFile.hasPrefix("v\(version)/"),
-            "URL should start with v{version}/"
-        )
-        XCTAssertTrue(
-            tagAndFile.hasSuffix("Libraries.tar.gz"),
-            "URL should end with Libraries.tar.gz"
-        )
-    }
-
-    // MARK: - End-to-End Workflow Tests
-
-    /// Tests the complete version-to-URL workflow as used in WhiskyWineDownloadView.fetchVersionAndDownload()
-    func testCompleteVersionFetchToDownloadURLWorkflow() throws {
-        // Simulate the plist data that would be fetched from DistributionConfig.versionPlistURL
-        let plist: [String: Any] = [
-            "version": [
-                "major": 2,
-                "minor": 5,
-                "patch": 0
-            ]
-        ]
-
-        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-        let decoder = PropertyListDecoder()
-        let versionInfo = try decoder.decode(WhiskyWineVersion.self, from: data)
-
-        // Construct version string as done in fetchVersionAndDownload()
-        let version = versionInfo.version
-        let versionString = "\(version.major).\(version.minor).\(version.patch)"
-
-        // Construct download URL
-        let downloadURLString = DistributionConfig.librariesURL(version: versionString)
-
-        // Verify the complete URL
-        let expectedURL = "https://github.com/dappermint/Whisky/releases/download/v2.5.0/Libraries.tar.gz"
-        XCTAssertEqual(downloadURLString, expectedURL)
-
-        // Verify URL is valid
-        XCTAssertNotNil(URL(string: downloadURLString), "Constructed URL should be valid")
-    }
-
-    /// Tests the workflow with different versions to ensure proper URL construction
-    func testWorkflowWithVariousVersions() throws {
-        let testCases: [VersionTestCase] = [
-            VersionTestCase(major: 1, minor: 0, patch: 0, expectedTag: "v1.0.0"),
-            VersionTestCase(major: 2, minor: 5, patch: 0, expectedTag: "v2.5.0"),
-            VersionTestCase(major: 10, minor: 20, patch: 30, expectedTag: "v10.20.30"),
-            VersionTestCase(major: 0, minor: 1, patch: 0, expectedTag: "v0.1.0"),
-            VersionTestCase(major: 99, minor: 99, patch: 99, expectedTag: "v99.99.99")
-        ]
-
-        for testCase in testCases {
-            // Create plist data
-            let plist: [String: Any] = [
-                "version": [
-                    "major": testCase.major,
-                    "minor": testCase.minor,
-                    "patch": testCase.patch
-                ]
-            ]
-
-            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
-            let decoder = PropertyListDecoder()
-            let versionInfo = try decoder.decode(WhiskyWineVersion.self, from: data)
-
-            // Construct version string
-            let version = versionInfo.version
-            let versionString = "\(version.major).\(version.minor).\(version.patch)"
-
-            // Construct download URL
-            let downloadURL = DistributionConfig.librariesURL(version: versionString)
-
-            // Verify URL contains expected tag
-            XCTAssertTrue(
-                downloadURL.contains(testCase.expectedTag),
-                "URL should contain tag \(testCase.expectedTag), got \(downloadURL)"
-            )
-
-            // Verify URL is valid
-            XCTAssertNotNil(
-                URL(string: downloadURL),
-                "URL should be valid for version \(testCase.major).\(testCase.minor).\(testCase.patch)"
-            )
-        }
-    }
-
-    /// Tests that invalid version plist data is properly handled
-    func testInvalidVersionPlistHandling() {
-        // Missing version key
-        let invalidPlist: [String: Any] = [:]
-
-        do {
-            let data = try PropertyListSerialization.data(fromPropertyList: invalidPlist, format: .xml, options: 0)
-            let decoder = PropertyListDecoder()
-            _ = try decoder.decode(WhiskyWineVersion.self, from: data)
-            XCTFail("Should throw error for missing version key")
-        } catch {
-            // Expected - this tests that the decode error is propagated
-            XCTAssertTrue(error is DecodingError, "Should throw DecodingError")
-        }
-    }
-
-    /// Tests URL construction with edge case version numbers
-    func testURLConstructionEdgeCases() {
-        // Test with zero version
-        let zeroURL = DistributionConfig.librariesURL(version: "0.0.0")
-        let expectedZeroURL = "https://github.com/dappermint/Whisky/releases/download/v0.0.0/Libraries.tar.gz"
-        XCTAssertEqual(zeroURL, expectedZeroURL)
-        XCTAssertNotNil(URL(string: zeroURL))
-
-        // Test with large version numbers
-        let largeURL = DistributionConfig.librariesURL(version: "999.999.999")
-        let expectedLargeURL = "https://github.com/dappermint/Whisky/releases/download/v999.999.999/Libraries.tar.gz"
-        XCTAssertEqual(largeURL, expectedLargeURL)
-        XCTAssertNotNil(URL(string: largeURL))
-    }
-
-    // MARK: - HTTP Error Code Tests
-
-    /// Documents the HTTP status code handling in fetchVersionAndDownload
-    /// These tests verify the expected error messages for various HTTP status codes
-    func testHTTPStatusCodeErrorMessages() {
-        // These test cases document the HTTP error handling in WhiskyWineDownloadView
-        let errorCases: [HTTPErrorTestCase] = [
-            HTTPErrorTestCase(statusCode: 200, expectedBehavior: "success"),
-            HTTPErrorTestCase(statusCode: 201, expectedBehavior: "success"),
-            HTTPErrorTestCase(statusCode: 299, expectedBehavior: "success"),
-            HTTPErrorTestCase(statusCode: 404, expectedBehavior: "fileNotFound"),
-            HTTPErrorTestCase(statusCode: 403, expectedBehavior: "accessDenied"),
-            HTTPErrorTestCase(statusCode: 429, expectedBehavior: "rateLimit"),
-            HTTPErrorTestCase(statusCode: 500, expectedBehavior: "serverError"),
-            HTTPErrorTestCase(statusCode: 502, expectedBehavior: "serverError"),
-            HTTPErrorTestCase(statusCode: 503, expectedBehavior: "serverError"),
-            HTTPErrorTestCase(statusCode: 400, expectedBehavior: "httpError"),
-            HTTPErrorTestCase(statusCode: 401, expectedBehavior: "httpError"),
-            HTTPErrorTestCase(statusCode: 418, expectedBehavior: "httpError")
-        ]
-
-        for testCase in errorCases {
-            let isSuccess = (200 ... 299).contains(testCase.statusCode)
-
-            if testCase.expectedBehavior == "success" {
-                XCTAssertTrue(isSuccess, "Status \(testCase.statusCode) should be success")
-            } else {
-                XCTAssertFalse(isSuccess, "Status \(testCase.statusCode) should not be success")
-
-                // Verify error categorization matches expected behavior
-                let expectedCategory = categorizeHTTPError(statusCode: testCase.statusCode)
-
-                XCTAssertEqual(
-                    expectedCategory,
-                    testCase.expectedBehavior,
-                    "Status \(testCase.statusCode) should map to \(testCase.expectedBehavior)"
-                )
+            do {
+                _ = try await DistributionConfig.latestRuntime(session: session)
+                XCTFail("Accepted release tag \(tag)")
+            } catch DistributionConfig.ReleaseError.invalidTag {
+            } catch {
+                XCTFail("Unexpected error for \(tag): \(error)")
             }
         }
     }
 
-    private func categorizeHTTPError(statusCode: Int) -> String {
-        switch statusCode {
-        case 404:
-            "fileNotFound"
-        case 403:
-            "accessDenied"
-        case 429:
-            "rateLimit"
-        case 500 ... 599:
-            "serverError"
-        default:
-            "httpError"
+    func testRejectsMissingOrUnfinishedArchive() async {
+        for (name, state) in [("WhiskyWineVersion.plist", "uploaded"), ("Libraries.tar.gz", "starter")] {
+            let session = stubRelease(name: name, state: state)
+            defer { session.invalidateAndCancel() }
+
+            do {
+                _ = try await DistributionConfig.latestRuntime(session: session)
+                XCTFail("Accepted \(name) in state \(state)")
+            } catch DistributionConfig.ReleaseError.missingArchive {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
         }
     }
 
-    /// Tests that all required URLs can be constructed as valid URL objects
-    func testAllURLsAreValidForURLSession() {
-        // Version plist URL
-        let versionURL = URL(string: DistributionConfig.versionPlistURL)
-        XCTAssertNotNil(versionURL, "Version plist URL should be valid")
-        XCTAssertEqual(versionURL?.scheme, "https")
-        XCTAssertEqual(versionURL?.host, "dappermint.github.io")
+    func testRequiresValidSHA256ForArchive() async {
+        for advertisedDigest in ["null", "\"sha256:abcd\"", "\"md5:\(digest)\""] {
+            let session = stubRelease(advertisedDigest: advertisedDigest)
+            defer { session.invalidateAndCancel() }
 
-        // Libraries download URL
-        let librariesURL = URL(string: DistributionConfig.librariesURL(version: "2.5.0"))
-        XCTAssertNotNil(librariesURL, "Libraries URL should be valid")
-        XCTAssertEqual(librariesURL?.scheme, "https")
-        XCTAssertEqual(librariesURL?.host, "github.com")
+            do {
+                _ = try await DistributionConfig.latestRuntime(session: session)
+                XCTFail("Accepted archive digest \(advertisedDigest)")
+            } catch DistributionConfig.ReleaseError.invalidDigest {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
     }
-}
 
-// MARK: - Test Helper Types
+    func testSurfacesHTTPFailureEvenWithValidBody() async {
+        let session = stubRelease(status: 503)
+        defer { session.invalidateAndCancel() }
 
-private struct VersionTestCase {
-    let major: Int
-    let minor: Int
-    let patch: Int
-    let expectedTag: String
-}
+        do {
+            _ = try await DistributionConfig.latestRuntime(session: session)
+            XCTFail("Accepted failed release lookup")
+        } catch DistributionConfig.ReleaseError.httpStatus(503) {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
 
-private struct HTTPErrorTestCase {
-    let statusCode: Int
-    let expectedBehavior: String
+    private func stubRelease(
+        tag: String = "runtime-v4.9.0",
+        name: String = "Libraries.tar.gz",
+        state: String = "uploaded",
+        advertisedDigest: String? = nil,
+        status: Int = 200
+    ) -> URLSession {
+        let assetDigest = advertisedDigest ?? "\"sha256:\(digest)\""
+        let body = Data("""
+        {
+          "tag_name": "\(tag)",
+          "assets": [
+            {"name": "Libraries.tar.gz.sha256", "state": "uploaded", "digest": "sha256:sidecar"},
+            {"name": "\(name)", "state": "\(state)", "digest": \(assetDigest)}
+          ]
+        }
+        """.utf8)
+        HTTPStubProtocol.handler = { _ in .init(statusCode: status, body: body) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HTTPStubProtocol.self]
+        return URLSession(configuration: config)
+    }
 }

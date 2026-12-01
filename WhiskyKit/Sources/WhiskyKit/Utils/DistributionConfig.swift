@@ -17,21 +17,75 @@
 //
 
 import Foundation
+import SemanticVersion
 
 public enum DistributionConfig {
-    /// Base URL for GitHub Pages distribution
-    public static let baseURL = "https://dappermint.github.io/Whisky"
+    private static let runtimeRepository = "dappermint/winecx-gptk"
+    public static let runtimeReleaseURL = "https://api.github.com/repos/\(runtimeRepository)/releases/latest"
 
-    /// URL for the WhiskyWine version plist file
-    public static let versionPlistURL = "\(baseURL)/WhiskyWineVersion.plist"
+    public struct RuntimeRelease: Sendable {
+        public let version: SemanticVersion
+        public let archiveURL: URL
+        public let sha256: String
+    }
 
-    /// Base URL for GitHub Releases downloads
-    public static let releasesBaseURL = "https://github.com/dappermint/Whisky/releases/download"
+    public enum ReleaseError: LocalizedError {
+        case httpStatus(Int)
+        case invalidTag
+        case missingArchive
+        case invalidDigest
 
-    /// Constructs the download URL for Wine Libraries from GitHub Releases
-    /// - Parameter version: The version string (e.g., "2.5.0")
-    /// - Returns: The full URL to download Libraries.tar.gz from GitHub Releases
-    public static func librariesURL(version: String) -> String {
-        "\(releasesBaseURL)/v\(version)/Libraries.tar.gz"
+        public var errorDescription: String? {
+            switch self {
+            case let .httpStatus(statusCode):
+                "GitHub returned HTTP \(statusCode) while looking up the Wine release."
+            case .invalidTag:
+                "The GitHub release has an invalid Wine runtime tag."
+            case .missingArchive:
+                "The Wine runtime archive is missing from the GitHub release."
+            case .invalidDigest:
+                "The Wine runtime archive has no valid SHA-256 checksum in the GitHub release."
+            }
+        }
+    }
+
+    /// Fetches the latest published Wine runtime and pins its archive to the matching tag.
+    public static func latestRuntime(session: URLSession = .shared) async throws -> RuntimeRelease {
+        guard let url = URL(string: runtimeReleaseURL) else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard response.statusCode == 200 else { throw ReleaseError.httpStatus(response.statusCode) }
+
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let release = try decoder.decode(GitHubRelease.self, from: data)
+        guard let tag = release.tagName.wholeMatch(of: #/runtime-v([0-9]+\.[0-9]+\.[0-9]+)/#),
+              let version = SemanticVersion(String(tag.1))
+        else { throw ReleaseError.invalidTag }
+
+        let archiveName = "Libraries.tar.gz"
+        guard let archive = release.assets.first(where: { $0.name == archiveName && $0.state == "uploaded" }) else {
+            throw ReleaseError.missingArchive
+        }
+        guard let digest = archive.digest?.wholeMatch(of: #/sha256:([a-fA-F0-9]{64})/#) else {
+            throw ReleaseError.invalidDigest
+        }
+        let archivePath = "\(runtimeRepository)/releases/download/\(release.tagName)/\(archiveName)"
+        guard let archiveURL = URL(string: "https://github.com/\(archivePath)") else { throw URLError(.badURL) }
+        return RuntimeRelease(version: version, archiveURL: archiveURL, sha256: digest.1.lowercased())
+    }
+
+    private struct GitHubRelease: Decodable {
+        struct Asset: Decodable {
+            let name: String
+            let state: String
+            let digest: String?
+        }
+
+        let tagName: String
+        let assets: [Asset]
     }
 }
