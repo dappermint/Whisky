@@ -87,7 +87,7 @@ public extension SteamCompatTool {
     }
 
     /// Where the tool for `runtime` keeps its files.
-    static func toolDirectory(for runtime: String?, at root: URL = sharedToolsDirectory) -> URL {
+    static func toolDirectory(for runtime: String?, at root: URL = userToolsDirectory()) -> URL {
         root.appending(path: name(for: runtime))
     }
 
@@ -106,7 +106,7 @@ public extension SteamCompatTool {
     static func installAll(
         whiskyCmd: URL,
         runtimes: [(runtime: String?, label: String?)],
-        at root: URL = sharedToolsDirectory
+        at root: URL = userToolsDirectory()
     ) throws {
         let wanted = Set(runtimes.map { name(for: $0.runtime) })
 
@@ -154,5 +154,30 @@ public extension SteamCompatTool {
     static func runtimeArgument(_ runtime: String?) -> String {
         guard let runtime, !runtime.isEmpty else { return "" }
         return " --runtime \(shellQuoted(runtime))"
+    }
+
+    /// Whether Whisky's tool exists in either the user directory or the legacy
+    /// `/usr/local` directory.
+    static func isInstalledAnywhere(steamRoot: URL = HostSteam.defaultRoot) -> Bool {
+        isInstalled(at: userToolsDirectory(steamRoot: steamRoot))
+            || isInstalled(at: sharedToolsDirectory)
+    }
+
+    /// Removes every tool Whisky installed under `root` (default, legacy, and
+    /// runtime-specific), leaving third-party tools untouched.
+    static func removeAll(at root: URL = userToolsDirectory()) throws {
+        try remove(at: root)
+        try removePreviousInstall(at: root)
+        try pruneTools(keeping: [], at: root)
+    }
+
+    /// Removes any old Whisky tools left in `/usr/local/share/steam/compatibilitytools.d`
+    /// when that directory is writable, avoiding duplicate entries in Steam.
+    static func cleanupLegacySharedTools(at root: URL = sharedToolsDirectory) {
+        let path = root.path(percentEncoded: false)
+        guard FileManager.default.fileExists(atPath: path),
+              FileManager.default.isWritableFile(atPath: path)
+        else { return }
+        try? removeAll(at: root)
     }
 }

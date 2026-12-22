@@ -196,4 +196,122 @@ struct SteamCompatToolRenameTests {
 
         #expect(fileManager.fileExists(atPath: other.appending(path: "notes.txt").path(percentEncoded: false)))
     }
+
+    // MARK: - Default wildcard mapping
+
+    @Test("Seeds the global wildcard mapping when CompatToolMapping exists without entry 0")
+    func seedsWildcardInsideExistingMappingBlock() throws {
+        let source = """
+        "InstallConfigStore"
+        {
+        \t"Software"
+        \t{
+        \t\t"Valve"
+        \t\t{
+        \t\t\t"Steam"
+        \t\t\t{
+        \t\t\t\t"CompatToolMapping"
+        \t\t\t\t{
+        \t\t\t\t\t"553850"
+        \t\t\t\t\t{
+        \t\t\t\t\t\t"name"\t\t"whisky-proton"
+        \t\t\t\t\t\t"config"\t\t""
+        \t\t\t\t\t\t"priority"\t\t"250"
+        \t\t\t\t\t}
+        \t\t\t\t}
+        \t\t\t}
+        \t\t}
+        \t}
+        }
+        """
+
+        let (updated, inserted) = SteamCompatTool.ensuringDefaultMapping(in: source)
+        #expect(inserted)
+
+        let parsed = try VDFParser.parse(updated)
+        let mapping = try #require(
+            parsed["installconfigstore"]?.objectValue?["software"]?.objectValue?["valve"]?
+                .objectValue?["steam"]?.objectValue?["compattoolmapping"]?.objectValue
+        )
+        #expect(mapping["0"]?.objectValue?["name"]?.stringValue == SteamCompatTool.name)
+        #expect(mapping["0"]?.objectValue?["priority"]?.stringValue == "75")
+        #expect(mapping["553850"]?.objectValue?["name"]?.stringValue == SteamCompatTool.name)
+    }
+
+    @Test("Leaves an existing global wildcard mapping untouched")
+    func leavesExistingWildcardAlone() {
+        let source = makeConfig(tool: "proton_9")
+
+        let (updated, inserted) = SteamCompatTool.ensuringDefaultMapping(in: source)
+        #expect(inserted == false)
+        #expect(updated == source)
+    }
+
+    @Test("Creates CompatToolMapping inside Steam when a fresh config has none yet")
+    func createsCompatToolMappingBlockWhenAbsent() throws {
+        let source = """
+        "InstallConfigStore"
+        {
+        \t"Software"
+        \t{
+        \t\t"Valve"
+        \t\t{
+        \t\t\t"Steam"
+        \t\t\t{
+        \t\t\t\t"AutoUpdateWindowEnabled"\t\t"0"
+        \t\t\t}
+        \t\t}
+        \t}
+        }
+        """
+
+        let (updated, inserted) = SteamCompatTool.ensuringDefaultMapping(in: source)
+        #expect(inserted)
+
+        let parsed = try VDFParser.parse(updated)
+        let steam = try #require(
+            parsed["installconfigstore"]?.objectValue?["software"]?.objectValue?["valve"]?
+                .objectValue?["steam"]?.objectValue
+        )
+        #expect(steam["autoupdatewindowenabled"]?.stringValue == "0")
+        #expect(steam["compattoolmapping"]?.objectValue?["0"]?.objectValue?["name"]?.stringValue == SteamCompatTool
+            .name)
+    }
+
+    @Test("removeAll removes default, runtime-specific, and legacy Whisky tools while leaving foreign tools")
+    func removeAllRemovesOnlyWhiskyTools() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appending(path: "removeall_\(UUID().uuidString)")
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: root) }
+
+        let runner = try makeRunner()
+        try fileManager.setAttributes(
+            [.posixPermissions: 0o755], ofItemAtPath: runner.path(percentEncoded: false)
+        )
+        defer { try? fileManager.removeItem(at: runner) }
+
+        try SteamCompatTool.installAll(
+            whiskyCmd: runner,
+            runtimes: [(nil, nil), ("whisky-4.9.1", "4.9.1")],
+            at: root
+        )
+        let legacy = root.appending(path: SteamCompatTool.previousName)
+        try fileManager.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try Data("#!/bin/bash\n".utf8).write(to: legacy.appending(path: SteamCompatTool.runnerName))
+
+        let foreign = root.appending(path: "GE-Proton-10")
+        try fileManager.createDirectory(at: foreign, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: foreign.appending(path: "compatibilitytool.vdf"))
+
+        try SteamCompatTool.removeAll(at: root)
+
+        #expect(SteamCompatTool.isInstalled(at: root) == false)
+        #expect(fileManager.fileExists(atPath: legacy.path(percentEncoded: false)) == false)
+        #expect(fileManager.fileExists(
+            atPath: SteamCompatTool.toolDirectory(for: "whisky-4.9.1", at: root)
+                .path(percentEncoded: false)
+        ) == false)
+        #expect(fileManager.fileExists(atPath: foreign.path(percentEncoded: false)))
+    }
 }

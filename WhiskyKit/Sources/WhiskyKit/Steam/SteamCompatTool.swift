@@ -78,19 +78,21 @@ public enum SteamCompatTool {
     /// The name shown in the client's tool list.
     public static let displayName = "Whisky"
 
-    /// The one directory the macOS client scans on its own.
-    ///
-    /// Not `<steam>/compatibilitytools.d`, which is the obvious place and is
-    /// never read. This path is compiled into the client alongside
-    /// `/usr/share/steam/compatibilitytools.d`, and unlike the environment
-    /// variable it needs nothing from whoever starts Steam.
+    /// The legacy system-wide directory macOS Steam also scans.
     public static let sharedToolsDirectory = URL(filePath: "/usr/local/share/steam/compatibilitytools.d")
 
+    /// The user-writable directory macOS Steam scans unconditionally
+    /// (`<m_strInstallPath>/compatibilitytools.d`), needing no admin password.
+    public static func userToolsDirectory(steamRoot: URL = HostSteam.defaultRoot) -> URL {
+        SteamClientPatch.clientDirectory(steamRoot: steamRoot)
+            .appending(path: "compatibilitytools.d")
+    }
+
     /// The directory the client scans.
-    public static func toolsDirectory(at root: URL = sharedToolsDirectory) -> URL { root }
+    public static func toolsDirectory(at root: URL = userToolsDirectory()) -> URL { root }
 
     /// Where this tool's own files live.
-    public static func toolDirectory(at root: URL = sharedToolsDirectory) -> URL {
+    public static func toolDirectory(at root: URL = userToolsDirectory()) -> URL {
         root.appending(path: name)
     }
 
@@ -190,7 +192,7 @@ public enum SteamCompatTool {
     ///   - root: The directory the client scans.
     /// - Throws: ``SteamCompatToolError``.
     public static func install(
-        whiskyCmd: URL, runtime: String? = nil, label: String? = nil, at root: URL = sharedToolsDirectory
+        whiskyCmd: URL, runtime: String? = nil, label: String? = nil, at root: URL = userToolsDirectory()
     ) throws {
         guard FileManager.default.fileExists(atPath: whiskyCmd.path(percentEncoded: false)) else {
             throw SteamCompatToolError.runnerMissing(whiskyCmd)
@@ -235,11 +237,7 @@ public enum SteamCompatTool {
     }
 
     /// Whether the directory the client scans exists and can be written to.
-    ///
-    /// It lives under `/usr/local`, which is root-owned until somebody makes it
-    /// otherwise, so this is the thing to check before offering to install
-    /// rather than a failure to explain afterwards.
-    public static func isWritable(_ root: URL = sharedToolsDirectory) -> Bool {
+    public static func isWritable(_ root: URL = userToolsDirectory()) -> Bool {
         let path = root.path(percentEncoded: false)
         if FileManager.default.fileExists(atPath: path) {
             return FileManager.default.isWritableFile(atPath: path)
@@ -248,8 +246,7 @@ public enum SteamCompatTool {
         return FileManager.default.isWritableFile(atPath: parent)
     }
 
-    /// Makes the directory writable; needs an administrator. The owner is
-    /// named, not `whoami`, since behind the password prompt it runs as root.
+    /// Makes a system-owned tools directory writable; kept for legacy support.
     public static func prepareCommand(
         for root: URL = sharedToolsDirectory, owner: String = NSUserName(), sudo: Bool = true
     ) -> String {
@@ -259,7 +256,7 @@ public enum SteamCompatTool {
     }
 
     /// Whether the tool is installed and its runner is executable.
-    public static func isInstalled(at root: URL = sharedToolsDirectory) -> Bool {
+    public static func isInstalled(at root: URL = userToolsDirectory()) -> Bool {
         let directory = toolDirectory(at: root)
         let runner = directory.appending(path: runnerName).path(percentEncoded: false)
         return FileManager.default.fileExists(atPath: directory.appending(
@@ -269,7 +266,7 @@ public enum SteamCompatTool {
     }
 
     /// Removes the tool, leaving any other tool in the directory alone.
-    public static func remove(at root: URL = sharedToolsDirectory) throws {
+    public static func remove(at root: URL = userToolsDirectory()) throws {
         let directory = toolDirectory(at: root)
         guard FileManager.default.fileExists(atPath: directory.path(percentEncoded: false)) else {
             return

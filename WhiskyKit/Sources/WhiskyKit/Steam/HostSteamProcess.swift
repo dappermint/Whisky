@@ -45,9 +45,9 @@ public enum HostSteamProcessError: LocalizedError, Equatable {
 /// elsewhere does nothing on macOS.
 ///
 /// Finding compatibility tools is deliberately not a reason. A tool installed
-/// in the directory ``SteamCompatTool/sharedToolsDirectory`` names is found
-/// however Steam was started, so opening it from the Dock works and Whisky
-/// stays out of the way.
+/// in ``SteamCompatTool/userToolsDirectory(steamRoot:)`` is found however Steam
+/// was started, so opening it from the Dock works and Whisky stays out of the
+/// way.
 ///
 /// The app bundle is opened rather than the binary inside it. Running the inner
 /// executable directly skips LaunchServices, which gives Steam a second, generic

@@ -323,10 +323,13 @@ struct SteamCompatToolInstallTests {
         #expect(elevated.contains("chown -R 'lia'"))
     }
 
-    /// Not `<steam>/compatibilitytools.d`, which is the obvious place and is
-    /// the one the macOS client never reads.
-    @Test("The default location is the one the client scans on its own")
-    func defaultsToTheScannedDirectory() {
+    @Test("The user tools directory sits inside the client MacOS directory")
+    func userToolsDirectorySitsBesideSteamClient() {
+        let root = URL(filePath: "/tmp/Steam")
+        #expect(
+            SteamCompatTool.userToolsDirectory(steamRoot: root).path()
+                == "/tmp/Steam/Steam.AppBundle/Steam/Contents/MacOS/compatibilitytools.d"
+        )
         #expect(
             SteamCompatTool.sharedToolsDirectory.path()
                 == "/usr/local/share/steam/compatibilitytools.d"

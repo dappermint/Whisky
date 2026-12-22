@@ -76,6 +76,7 @@ struct SettingsView: View {
             }
             RuntimesSettingsSection()
             GPTKSettingsSection()
+            SteamSettingsSection()
             Section("settings.privacy") {
                 Toggle("settings.toggle.telemetry", isOn: telemetryOptIn)
                     .help("setup.telemetry.consent.help")

@@ -18,11 +18,11 @@
 
 import Foundation
 
-/// One of the three edits that make compatibility tools usable on macOS.
+/// One of the three pieces that keep compatibility tools usable on macOS.
 public enum SteamClientPatchPart: String, CaseIterable, Sendable {
-    /// `steam.cfg` beside the client, which stops the bootstrapper undoing the
-    /// other two.
-    case bootstrapperInhibit
+    /// Steam's `package/*.installed` verification manifests, kept in sync with
+    /// the patched files so startup verification passes without freezing updates.
+    case manifest
     /// The compare in `steamclient.dylib` that decides whether compatibility
     /// tools exist at all.
     case client
@@ -76,9 +76,11 @@ public enum SteamClientPatchError: LocalizedError, Equatable {
 /// The interface hides its Compatibility pages behind the same question in
 /// JavaScript.
 ///
-/// So three edits, and all three are needed. The third exists because the
-/// client verifies its own executables at startup and reinstalls anything that
-/// does not match, which undoes the other two within one launch.
+/// So three pieces work together: the `steamclient.dylib` gate, the
+/// `steamui/library.js` gate, and Steam's `package/*.installed` verification
+/// manifests. Updating `.installed` (with a recomputed trailing `SHA1=`) lets
+/// startup verification pass without writing `steam.cfg`, so Steam still checks
+/// for and installs real updates automatically.
 ///
 /// Nothing here hunts for a fixed offset. The client is found by the shape of
 /// the code around the compare, so a Steam update moves it without breaking
@@ -126,24 +128,19 @@ public enum SteamClientPatch {
     public static func status(steamRoot: URL = HostSteam.defaultRoot) -> SteamClientPatchStatus {
         guard HostSteam.installRoot(at: steamRoot) != nil else { return .steamNotInstalled }
 
+        let client = clientState(steamRoot: steamRoot)
+        if client == .unrecognised { return .unrecognised(.client) }
+
+        let interface = interfaceState(steamRoot: steamRoot)
+        if interface == .unrecognised { return .unrecognised(.interface) }
+
         var missing: [SteamClientPatchPart] = []
-
-        if !isInhibited(steamRoot: steamRoot) { missing.append(.bootstrapperInhibit) }
-
-        switch clientState(steamRoot: steamRoot) {
-        case .patched: break
-        case .patchable: missing.append(.client)
-        case .unrecognised: return .unrecognised(.client)
-        }
-
-        switch interfaceState(steamRoot: steamRoot) {
-        case .patched: break
-        case .patchable: missing.append(.interface)
-        case .unrecognised: return .unrecognised(.interface)
-        }
+        if !isManifestSynced(steamRoot: steamRoot) { missing.append(.manifest) }
+        if client == .patchable { missing.append(.client) }
+        if interface == .patchable { missing.append(.interface) }
 
         if missing.isEmpty { return .applied }
-        if missing.count == SteamClientPatchPart.allCases.count { return .notApplied }
+        if client == .patchable, interface == .patchable { return .notApplied }
         return .partiallyApplied(missing: missing)
     }
 
@@ -182,6 +179,10 @@ public enum SteamClientPatch {
 
     /// Applies whatever is missing, leaving anything already done alone.
     ///
+    /// Updates `package/*.installed` so startup verification passes without
+    /// `steam.cfg`, and cleans up any legacy Whisky `steam.cfg` so Steam can
+    /// resume automatic updates.
+    ///
     /// - Throws: ``SteamClientPatchError``.
     public static func apply(steamRoot: URL = HostSteam.defaultRoot) throws {
         guard HostSteam.installRoot(at: steamRoot) != nil else {
@@ -189,14 +190,10 @@ public enum SteamClientPatch {
         }
         guard !HostSteamProcess.isRunning() else { throw SteamClientPatchError.steamRunning }
 
-        // The inhibit goes first. Patching before it lets the bootstrapper
-        // repair the work on the very next launch.
-        try inhibitContents.write(
-            to: inhibitFile(steamRoot: steamRoot), atomically: true, encoding: .utf8
-        )
-
         try applyClientPatch(steamRoot: steamRoot)
         try applyInterfacePatch(steamRoot: steamRoot)
+        try syncInstalledManifests(steamRoot: steamRoot)
+        removeLegacyInhibitIfOwned(steamRoot: steamRoot)
     }
 
     static func applyClientPatch(steamRoot: URL) throws {
@@ -220,7 +217,7 @@ public enum SteamClientPatch {
         try? FileManager.default.removeItem(at: staging)
         try patched.write(to: staging)
         do {
-            try resign(staging)
+            try resign(staging, identifier: target.lastPathComponent)
         } catch {
             try? FileManager.default.removeItem(at: staging)
             throw error
@@ -253,7 +250,7 @@ public enum SteamClientPatch {
         try FileManager.default.copyItem(at: url, to: backup)
     }
 
-    /// Puts everything back and lets Steam update itself again.
+    /// Puts everything back and restores the verification manifests.
     public static func revert(steamRoot: URL = HostSteam.defaultRoot) throws {
         guard !HostSteamProcess.isRunning() else { throw SteamClientPatchError.steamRunning }
 
@@ -263,7 +260,8 @@ public enum SteamClientPatch {
             else { continue }
             _ = try FileManager.default.replaceItemAt(target, withItemAt: backup)
         }
-        try? FileManager.default.removeItem(at: inhibitFile(steamRoot: steamRoot))
+        try syncInstalledManifests(steamRoot: steamRoot)
+        removeLegacyInhibitIfOwned(steamRoot: steamRoot)
     }
 
     // MARK: - The client's gate
@@ -342,7 +340,7 @@ public enum SteamClientPatch {
     /// executable failed strict validation". And a fresh copy is signed rather
     /// than the file in place, because `codesign` refuses anything carrying
     /// `com.apple.provenance`, which cannot be removed from a file that has it.
-    static func resign(_ url: URL) throws {
+    static func resign(_ url: URL, identifier: String? = nil) throws {
         let staging = url.appendingPathExtension("signing")
         try? FileManager.default.removeItem(at: staging)
         try FileManager.default.copyItem(at: url, to: staging)
@@ -350,7 +348,12 @@ public enum SteamClientPatch {
 
         try run("/usr/bin/xattr", ["-c", staging.path(percentEncoded: false)])
         try? run("/usr/bin/codesign", ["--remove-signature", staging.path(percentEncoded: false)])
-        try run("/usr/bin/codesign", ["-f", "-s", "-", staging.path(percentEncoded: false)])
+        var arguments = ["-f", "-s", "-"]
+        if let identifier {
+            arguments += ["-i", identifier]
+        }
+        arguments.append(staging.path(percentEncoded: false))
+        try run("/usr/bin/codesign", arguments)
 
         _ = try FileManager.default.replaceItemAt(url, withItemAt: staging)
     }

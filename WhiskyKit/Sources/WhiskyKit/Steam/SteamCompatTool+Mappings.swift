@@ -110,9 +110,83 @@ public extension SteamCompatTool {
         return (source[..<block.lowerBound] + result + source[block.upperBound...], count)
     }
 
+    /// Ensures the global Steam Play wildcard (`"0"`) points at Whisky when no
+    /// global tool is configured yet, so Windows titles can be installed and
+    /// launched immediately without a second trip into Steam Settings.
+    ///
+    /// Leaves any existing `"0"` entry untouched. Steam must not be running,
+    /// because it overwrites `config.vdf` from memory on exit.
+    @discardableResult
+    static func ensureDefaultMapping(
+        in url: URL = configURL, tool: String = name, priority: Int = 75
+    ) throws -> Bool {
+        guard let source = try? String(contentsOf: url, encoding: .utf8) else { return false }
+        let (updated, inserted) = ensuringDefaultMapping(in: source, tool: tool, priority: priority)
+        guard inserted else { return false }
+        try updated.write(to: url, atomically: true, encoding: .utf8)
+        return true
+    }
+
+    /// Pure text edit that seeds `"0"` inside `CompatToolMapping` (or creates
+    /// `CompatToolMapping` inside `Steam` when absent) without reformatting
+    /// the rest of `config.vdf`.
+    static func ensuringDefaultMapping(
+        in source: String, tool: String = name, priority: Int = 75
+    ) -> (text: String, inserted: Bool) {
+        if let block = mappingBlockRange(in: source) {
+            if hasTopLevelEntry(named: "0", in: source[block]) {
+                return (source, false)
+            }
+            let indent = indentationForKey("\"CompatToolMapping\"", in: source)
+            let childIndent = indent + "\t"
+            let valueIndent = childIndent + "\t"
+            let entry = """
+
+            \(childIndent)"0"
+            \(childIndent){
+            \(valueIndent)"name"\t\t"\(tool)"
+            \(valueIndent)"config"\t\t""
+            \(valueIndent)"priority"\t\t"\(priority)"
+            \(childIndent)}
+            """
+            let insertAt = source.index(after: block.lowerBound)
+            var updated = source
+            updated.insert(contentsOf: entry, at: insertAt)
+            return (updated, true)
+        }
+
+        guard let steamBlock = namedBlockRange(named: "Steam", in: source) else {
+            return (source, false)
+        }
+        let indent = indentationForKey("\"Steam\"", in: source)
+        let mapIndent = indent + "\t"
+        let entryIndent = mapIndent + "\t"
+        let valueIndent = entryIndent + "\t"
+        let blockText = """
+
+        \(mapIndent)"CompatToolMapping"
+        \(mapIndent){
+        \(entryIndent)"0"
+        \(entryIndent){
+        \(valueIndent)"name"\t\t"\(tool)"
+        \(valueIndent)"config"\t\t""
+        \(valueIndent)"priority"\t\t"\(priority)"
+        \(entryIndent)}
+        \(mapIndent)}
+        """
+        let insertAt = source.index(after: steamBlock.lowerBound)
+        var updated = source
+        updated.insert(contentsOf: blockText, at: insertAt)
+        return (updated, true)
+    }
+
     /// The braces of the `CompatToolMapping` block, quotes accounted for.
     static func mappingBlockRange(in source: String) -> Range<String.Index>? {
-        guard let key = source.range(of: "\"CompatToolMapping\""),
+        namedBlockRange(named: "CompatToolMapping", in: source)
+    }
+
+    private static func namedBlockRange(named name: String, in source: String) -> Range<String.Index>? {
+        guard let key = source.range(of: "\"\(name)\""),
               let open = source[key.upperBound...].firstIndex(of: "{")
         else { return nil }
 
@@ -138,5 +212,47 @@ public extension SteamCompatTool {
             index = source.index(after: index)
         }
         return nil
+    }
+
+    private static func hasTopLevelEntry(named key: String, in block: Substring) -> Bool {
+        var depth = 0
+        var index = block.startIndex
+        var quoted = false
+        var escaped = false
+        var tokenStart: String.Index?
+
+        while index < block.endIndex {
+            let character = block[index]
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "\"" {
+                if quoted {
+                    if depth == 1, let start = tokenStart, block[start ..< index] == key {
+                        return true
+                    }
+                    quoted = false
+                    tokenStart = nil
+                } else {
+                    quoted = true
+                    tokenStart = block.index(after: index)
+                }
+            } else if !quoted, character == "{" {
+                depth += 1
+            } else if !quoted, character == "}" {
+                depth -= 1
+            }
+            index = block.index(after: index)
+        }
+        return false
+    }
+
+    private static func indentationForKey(_ key: String, in source: String) -> String {
+        guard let range = source.range(of: key) else { return "" }
+        let lineStart = source[..<range.lowerBound]
+            .lastIndex(where: \.isNewline)
+            .map { source.index(after: $0) } ?? source.startIndex
+        return String(source[lineStart ..< range.lowerBound])
     }
 }

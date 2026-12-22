@@ -57,6 +57,7 @@ struct WhiskyApp: App {
     @State private var audioDeviceToast: ToastData?
     @State private var audioMonitor = AudioDeviceMonitor()
     @State private var audioAlertTracker = AudioAlertTracker()
+    @ObservedObject private var steamMonitor = SteamIntegrationMonitor.shared
     @AppStorage("audioDeviceAlerts") private var audioDeviceAlerts = true
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @Environment(\.openURL) var openURL
@@ -152,8 +153,14 @@ struct WhiskyApp: App {
                     .frame(minWidth: 600, minHeight: 400)
                 }
                 .overlay(alignment: .top) {
-                    if let banner = crashDiagnosisBanner {
-                        crashDiagnosisBannerView(banner)
+                    VStack(spacing: 6) {
+                        if let banner = crashDiagnosisBanner {
+                            crashDiagnosisBannerView(banner)
+                        }
+                        if steamMonitor.state == .needsReapply(steamRunning: true),
+                           !steamMonitor.bannerDismissed {
+                            steamUpdatedBannerView
+                        }
                     }
                 }
                 .toast($audioDeviceToast)
@@ -222,15 +229,33 @@ struct WhiskyApp: App {
                 }
                 Divider()
                 Menu("steam.patch.menu") {
-                    Button("steam.patch.menu.apply") {
-                        WhiskyApp.applySteamPatchConfirmed()
-                    }
-                    Button("steam.compattool.menu.install") {
-                        WhiskyApp.installSteamCompatTool()
-                    }
-                    Divider()
-                    Button("steam.patch.menu.revert") {
-                        WhiskyApp.revertSteamPatchConfirmed()
+                    switch steamMonitor.state {
+                    case .active:
+                        Button("steam.patch.menu.active") {}
+                            .disabled(true)
+                        Divider()
+                        Button("steam.patch.menu.disable") {
+                            steamMonitor.disable()
+                        }
+                        .disabled(steamMonitor.isBusy)
+                    case .needsReapply:
+                        Button("steam.patch.menu.reapply") {
+                            steamMonitor.enable()
+                        }
+                        .disabled(steamMonitor.isBusy)
+                        Divider()
+                        Button("steam.patch.menu.disable") {
+                            steamMonitor.disable()
+                        }
+                        .disabled(steamMonitor.isBusy)
+                    case .disabled, .steamNotInstalled, .unsupportedSteamBuild:
+                        Button("steam.patch.menu.enable") {
+                            steamMonitor.enable()
+                        }
+                        .disabled(
+                            steamMonitor.isBusy
+                                || steamMonitor.state == .steamNotInstalled
+                        )
                     }
                 }
             }
@@ -346,6 +371,42 @@ struct WhiskyApp: App {
             Button {
                 withAnimation {
                     crashDiagnosisBanner = nil
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color(.controlBackgroundColor))
+                .shadow(radius: 4)
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private var steamUpdatedBannerView: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                .foregroundStyle(.orange)
+                .font(.title3)
+            Text("steam.patch.banner.updated")
+                .font(.subheadline)
+                .lineLimit(2)
+            Spacer()
+            Button("settings.steam.action.restartAndReapply") {
+                steamMonitor.enable()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .disabled(steamMonitor.isBusy)
+            Button {
+                withAnimation {
+                    steamMonitor.bannerDismissed = true
                 }
             } label: {
                 Image(systemName: "xmark")
@@ -528,161 +589,12 @@ extension WhiskyApp {
         }
     }
 
-    /// Turns compatibility tools on in the macOS Steam client, after saying
-    /// plainly what that costs.
-    ///
-    /// The cost is easy to miss and worth stating before the fact: the client
-    /// stops updating itself, because the check that would restore Valve's
-    /// files is the same one that has to be off for the change to survive.
-    static func applySteamPatchConfirmed() {
-        Task { @MainActor in
-            switch SteamClientPatch.status() {
-            case .steamNotInstalled:
-                reportSteamPatch(String(localized: "steam.patch.error.notInstalled"))
-                return
-            case .applied:
-                reportSteamPatch(String(localized: "steam.patch.alreadyApplied"))
-                return
-            case let .unrecognised(part):
-                reportSteamPatch(String(localized: "steam.patch.error.notFound \(part.rawValue)"))
-                return
-            case .notApplied, .partiallyApplied:
-                break
-            }
-
-            guard confirmStop(
-                title: String(localized: "steam.patch.confirm.title"),
-                message: String(localized: "steam.patch.confirm.message"),
-                confirmTitle: String(localized: "steam.patch.confirm.button")
-            )
-            else { return }
-
-            await runSteamPatch { try SteamClientPatch.apply() }
-        }
-    }
-
-    /// Puts Steam back and lets it update itself again.
-    static func revertSteamPatchConfirmed() {
-        Task { @MainActor in
-            guard confirmStop(
-                title: String(localized: "steam.patch.revert.title"),
-                message: String(localized: "steam.patch.revert.message"),
-                confirmTitle: String(localized: "steam.patch.revert.button")
-            )
-            else { return }
-
-            await runSteamPatch { try SteamClientPatch.revert() }
-        }
-    }
-
-    /// Stops Steam, does the work, and says what happened.
-    ///
-    /// Installs Whisky as a compatibility tool Steam can find on its own.
-    ///
-    /// It goes in the one directory the macOS client scans unprompted, which
-    /// lives under `/usr/local` and belongs to root until somebody says
-    /// otherwise. That is the common first failure rather than an edge case, so
-    /// it is answered with the system's own password prompt rather than with a
-    /// command to paste into Terminal.
-    static func installSteamCompatTool() {
-        Task { @MainActor in
-            guard let whiskyCmd = Bundle.main.url(forResource: "WhiskyCmd", withExtension: nil) else {
-                reportSteamPatch(String(localized: "steam.compattool.error.runnerMissing WhiskyCmd"))
-                return
-            }
-            if !SteamCompatTool.isWritable(), !prepareSteamToolsDirectory() {
-                reportSteamPatch(String(
-                    format: String(localized: "steam.compattool.needsPermission %@"),
-                    SteamCompatTool.prepareCommand()
-                ))
-                return
-            }
-
-            do {
-                // Steam rewrites its configuration from memory on exit, so the
-                // mappings have to be carried over with the client down, and
-                // it only scans for tools at startup, so it comes back after.
-                let wasRunning = HostSteamProcess.isRunning()
-                try await HostSteamProcess.quit()
-                try refreshSteamCompatTools(whiskyCmd: whiskyCmd)
-                if wasRunning { try? await HostSteamProcess.launch(debugging: false) }
-                reportSteamPatch(String(localized: "steam.compattool.done"))
-            } catch {
-                reportSteamPatch(error.localizedDescription)
-            }
-        }
-    }
-
-    /// Keeps the installed tools in step with the installed runtimes, without
-    /// asking anything.
-    ///
-    /// A runtime update renames its tool, and a game still mapped to the old
-    /// name gets nothing when Play is pressed. Run at launch, this is what
-    /// stops an update from being the thing that breaks Steam. Only once the
-    /// tools have been installed by hand, and the mappings only while Steam
-    /// is down, because it would write its own copy back over them.
+    /// Keeps native Steam compatibility tools (and `.installed` manifests when
+    /// Steam is closed) in step with installed Wine runtimes.
     static func refreshSteamCompatToolsIfInstalled() {
-        guard SteamCompatTool.isInstalled(), SteamCompatTool.isWritable(),
-              let whiskyCmd = Bundle.main.url(forResource: "WhiskyCmd", withExtension: nil)
-        else { return }
-        try? refreshSteamCompatTools(whiskyCmd: whiskyCmd, migrating: !HostSteamProcess.isRunning())
-    }
-
-    private static func refreshSteamCompatTools(whiskyCmd: URL, migrating: Bool = true) throws {
-        let runtimes = WhiskyWineInstaller.installedRuntimes()
-        try SteamCompatTool.installAll(
-            whiskyCmd: whiskyCmd,
-            runtimes: runtimes.map {
-                // The lane, not the version: the picker is a short list
-                // of names, and the identifier carries the version for
-                // the case where two of one lane are installed.
-                ($0.runtime, $0.isDefault ? nil : $0.displayName)
-            }
-        )
-        if migrating {
-            try SteamCompatTool.migrateMappings(
-                keeping: Set(runtimes.map { SteamCompatTool.name(for: $0.runtime) })
-            )
+        Task { @MainActor in
+            SteamIntegrationMonitor.shared.healInBackground()
         }
-    }
-
-    /// Makes the directory Steam scans writable, behind the system's own
-    /// password prompt.
-    @MainActor
-    private static func prepareSteamToolsDirectory() -> Bool {
-        let script = "do shell script \(appleScriptQuoted(SteamCompatTool.prepareCommand(sudo: false))) "
-            + "with administrator privileges"
-        var error: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&error)
-        return error == nil && SteamCompatTool.isWritable()
-    }
-
-    private static func appleScriptQuoted(_ value: String) -> String {
-        "\"" + value.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"") + "\""
-    }
-
-    /// Steam has to be down for either direction: the files being replaced are
-    /// the ones it has open, and it rewrites its own configuration on exit.
-    @MainActor
-    private static func runSteamPatch(_ work: () throws -> Void) async {
-        do {
-            try await HostSteamProcess.quit()
-            try work()
-            reportSteamPatch(String(localized: "steam.patch.done"))
-        } catch {
-            reportSteamPatch(error.localizedDescription)
-        }
-    }
-
-    @MainActor
-    private static func reportSteamPatch(_ message: String) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "steam.patch.menu")
-        alert.informativeText = message
-        alert.alertStyle = .informational
-        alert.addButton(withTitle: String(localized: "button.ok"))
-        alert.runModal()
     }
 
     @MainActor
