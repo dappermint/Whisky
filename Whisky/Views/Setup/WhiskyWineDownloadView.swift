@@ -219,7 +219,7 @@ extension WhiskyWineDownloadView {
                 return
             }
             startDownload(from: release.archiveURL, expectedSHA256: release.sha256)
-        } catch DistributionConfig.ReleaseError.httpStatus(let statusCode) {
+        } catch let DistributionConfig.ReleaseError.httpStatus(statusCode) {
             diagnostics.versionHTTPStatus = statusCode
             diagnostics.record("Release lookup HTTP \(statusCode)")
             setDownloadFailure(formatHTTPError(statusCode: statusCode))

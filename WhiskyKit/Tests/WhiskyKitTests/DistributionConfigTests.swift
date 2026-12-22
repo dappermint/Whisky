@@ -16,8 +16,8 @@
 //  If not, see https://www.gnu.org/licenses/.
 //
 
-import XCTest
 @testable import WhiskyKit
+import XCTest
 
 final class DistributionConfigTests: XCTestCase {
     private let digest = "9842da3ec082536a8b872dced01575eeb67fab42a2834bf9b00db82bdeba1717"

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Native macOS Steam compatibility tools are now a single toggle in Settings
+  (and a simplified File menu) that works without an administrator password or
+  freezing Steam updates. Whisky installs compatibility tools directly into
+  Steam's user-writable `Steam.AppBundle/Steam/Contents/MacOS/compatibilitytools.d`
+  folder, syncs `package/*.installed` verification manifests instead of writing
+  `steam.cfg` (migrating existing Whisky-only `steam.cfg` files automatically),
+  seeds the default global `CompatToolMapping` entry in `config.vdf` when absent,
+  and automatically re-applies across Steam self-updates.
 - DLSS frame generation can be set per program, beside the Metal 4 override in a
   program's graphics overrides. It is the setting most likely to be right for one
   title and wrong for the next: a title that ships DLSS-G and holds is worth the

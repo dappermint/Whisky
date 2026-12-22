@@ -77,15 +77,15 @@ public enum DistributionConfig {
         guard let archiveURL = URL(string: "https://github.com/\(archivePath)") else { throw URLError(.badURL) }
         return RuntimeRelease(version: version, archiveURL: archiveURL, sha256: digest.1.lowercased())
     }
+}
 
-    private struct GitHubRelease: Decodable {
-        struct Asset: Decodable {
-            let name: String
-            let state: String
-            let digest: String?
-        }
-
-        let tagName: String
-        let assets: [Asset]
+private struct GitHubRelease: Decodable {
+    struct Asset: Decodable {
+        let name: String
+        let state: String
+        let digest: String?
     }
+
+    let tagName: String
+    let assets: [Asset]
 }
